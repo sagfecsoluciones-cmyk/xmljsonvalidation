@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Analyzer Pro XML / JSON</title>
+  <style>
+    body{font-family:Arial,sans-serif;background:#0f172a;color:white;min-height:100vh;margin:0;display:flex;align-items:center;justify-content:center}
+    .card{background:#1e293b;padding:35px;border-radius:20px;width:560px;box-shadow:0 15px 45px rgba(0,0,0,.45)}
+    h1,h2{text-align:center;margin-top:0}
+    label{display:block;margin-top:15px;color:#cbd5e1;font-weight:bold}
+    input,select,button{width:100%;box-sizing:border-box;padding:13px;margin-top:8px;border:none;border-radius:10px}
+    button{background:#06b6d4;color:white;font-weight:bold;cursor:pointer;margin-top:20px}
+    button:hover{background:#0891b2}
+    button.secondary{background:#475569;margin-top:10px}
+    button.secondary:hover{background:#64748b}
+    .box{background:#0f172a;padding:16px;border-radius:14px;margin-top:16px}
+    .small{font-size:13px;color:#94a3b8;line-height:1.5}
+    .product-row{display:grid;grid-template-columns:1fr 150px;gap:10px;align-items:center;border-bottom:1px solid #334155;padding:8px 0}
+    .product-row input{margin-top:0}
+    .status{color:#67e8f9;text-align:center;margin-top:10px}
+    .error{color:#fca5a5;text-align:center;margin-top:10px}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Analyzer Pro XML / JSON</h1>
+    <h2>Generador de reporte</h2>
+
+    <form id="formReporte" action="/generar" method="post" enctype="multipart/form-data">
+      <div class="box">
+        <label>Tipo de archivo</label>
+        <select name="file_type" id="file_type" onchange="actualizarAccept()">
+          <option value="XML">XML</option>
+          <option value="JSON">JSON</option>
+        </select>
+
+        <label>Archivo actual</label>
+        <input type="file" name="current_file" id="current_file" accept=".xml" required>
+
+        <label>Inventario inicial</label>
+        <select id="inventory_mode" onchange="cambiarModoInventario()">
+          <option value="previous">Cargar archivo anterior</option>
+          <option value="manual">Capturar volumen inicial por producto</option>
+          <option value="zero">Dejar inventario inicial en 0</option>
+        </select>
+
+        <div id="previous_box">
+          <label>Archivo anterior opcional</label>
+          <input type="file" name="previous_file" id="previous_file" accept=".xml">
+        </div>
+
+        <div id="manual_box" style="display:none;">
+          <button type="button" class="secondary" onclick="cargarProductos()">CARGAR PRODUCTOS PARA CAPTURAR VOLUMEN</button>
+          <div class="small">Primero selecciona el archivo actual, luego da clic aquí para capturar el inventario inicial por producto.</div>
+          <div id="productos_manual"></div>
+        </div>
+
+        <input type="hidden" name="manual_inventory" id="manual_inventory">
+
+        <p class="small">
+          Si cargas archivo anterior, se usará su VolumenExistenciasMes como inventario inicial por producto.
+          Si eliges captura manual, escribe el volumen inicial de cada producto.
+        </p>
+      </div>
+
+      <button type="submit" onclick="prepararManual()">GENERAR EXCEL PRO</button>
+      <div id="status" class="status"></div>
+      <div id="error" class="error"></div>
+    </form>
+  </div>
+
+<script>
+function actualizarAccept(){
+  const tipo = document.getElementById("file_type").value;
+  const accept = tipo === "XML" ? ".xml" : ".json";
+  document.getElementById("current_file").setAttribute("accept", accept);
+  document.getElementById("previous_file").setAttribute("accept", accept);
+}
+
+function cambiarModoInventario(){
+  const modo = document.getElementById("inventory_mode").value;
+  document.getElementById("previous_box").style.display = modo === "previous" ? "block" : "none";
+  document.getElementById("manual_box").style.display = modo === "manual" ? "block" : "none";
+  if(modo !== "manual"){
+    document.getElementById("manual_inventory").value = "";
+  }
+}
+
+async function cargarProductos(){
+  const file = document.getElementById("current_file").files[0];
+  const tipo = document.getElementById("file_type").value;
+  const status = document.getElementById("status");
+  const error = document.getElementById("error");
+  const cont = document.getElementById("productos_manual");
+
+  error.innerText = "";
+  cont.innerHTML = "";
+
+  if(!file){
+    error.innerText = "Primero selecciona el archivo actual.";
+    return;
+  }
+
+  status.innerText = "Leyendo productos del archivo actual...";
+
+  const fd = new FormData();
+  fd.append("file_type", tipo);
+  fd.append("current_file", file);
+
+  try{
+    const res = await fetch("/productos", { method:"POST", body: fd });
+    const data = await res.json();
+
+    if(!data.success){
+      error.innerText = "No se pudieron leer los productos.";
+      status.innerText = "";
+      return;
+    }
+
+    let html = "<div class='box'><b>Captura inventario inicial</b>";
+    data.productos.forEach(p => {
+      html += `
+        <div class="product-row">
+          <div>
+            <b>${escapeHtml(p.descripcion)}</b><br>
+            <span class="small">${escapeHtml(p.clave_producto)} / ${escapeHtml(p.clave_subproducto)}</span>
+          </div>
+          <input type="number" step="0.01" value="0" data-key="${escapeHtml(p.key)}" class="inv-input">
+        </div>`;
+    });
+    html += "</div>";
+
+    cont.innerHTML = html;
+    status.innerText = "Productos cargados. Captura el volumen inicial.";
+  }catch(e){
+    error.innerText = "Error al cargar productos: " + e.message;
+    status.innerText = "";
+  }
+}
+
+function prepararManual(){
+  const modo = document.getElementById("inventory_mode").value;
+  if(modo !== "manual"){
+    document.getElementById("manual_inventory").value = "";
+    return;
+  }
+
+  const obj = {};
+  document.querySelectorAll(".inv-input").forEach(inp => {
+    obj[inp.dataset.key] = Number(inp.value || 0);
+  });
+
+  document.getElementById("manual_inventory").value = JSON.stringify(obj);
+}
+
+function escapeHtml(text){
+  return String(text || "")
+    .replaceAll("&","&amp;")
+    .replaceAll("<","&lt;")
+    .replaceAll(">","&gt;")
+    .replaceAll('"',"&quot;")
+    .replaceAll("'","&#039;");
+}
+</script>
+</body>
+</html>
