@@ -47,9 +47,10 @@ async def generar(
     if previous_file and previous_file.filename:
         nombre_anterior = previous_file.filename
         anterior_texto = (await previous_file.read()).decode("utf-8", errors="replace")
-        resultado_anterior = analizar_archivo(anterior_texto, previous_file.filename, tipo)
-        for p in resultado_anterior["productos"]:
-            inventarios[clave_producto(p)] = p.get("volumen_existencias_mes", 0)
+        # OPTIMIZADO: del archivo anterior solo tomamos ClaveProducto,
+        # ClaveSubProducto y VolumenExistenciasMes. No analiza CFDIs,
+        # recepciones, entregas, bitacora ni genera estructuras pesadas.
+        inventarios = extraer_inventarios_anteriores(anterior_texto, tipo)
 
     for p in resultado["productos"]:
         p["inventario_inicial"] = inventarios.get(clave_producto(p), 0)
@@ -183,6 +184,64 @@ def nombre_producto_catalogo(cp, sp, marca=""):
     if dsp:
         return dsp
     return str(marca or f"{cp} {sp}").strip()
+
+
+
+# ==========================================================
+# INVENTARIO ANTERIOR OPTIMIZADO
+# ==========================================================
+
+def extraer_inventarios_anteriores(texto: str, tipo: str):
+    """
+    Extrae únicamente:
+    - ClaveProducto
+    - ClaveSubProducto
+    - VolumenExistenciasMes / ValorNumerico
+
+    Esto hace que el archivo anterior se procese mucho más rápido.
+    No toca el análisis completo del archivo actual.
+    """
+    tipo = str(tipo or "").upper().strip()
+    if tipo == "XML":
+        return extraer_inventarios_anteriores_xml(texto)
+    if tipo == "JSON":
+        return extraer_inventarios_anteriores_json(texto)
+    return {}
+
+
+def extraer_inventarios_anteriores_xml(xml: str):
+    inventarios = {}
+
+    for prod_xml in bloques(xml, "PRODUCTO"):
+        cp = etiqueta(prod_xml, "ClaveProducto")
+        sp = etiqueta(prod_xml, "ClaveSubProducto")
+        control = bloque(prod_xml, "CONTROLDEEXISTENCIAS")
+        volumen = numero(etiqueta(bloque(control, "VolumenExistenciasMes"), "ValorNumerico"))
+        inventarios[f"{cp}|{sp}"] = volumen
+
+    return inventarios
+
+
+def extraer_inventarios_anteriores_json(texto: str):
+    inventarios = {}
+
+    data = json.loads(texto)
+    productos_data = data.get("PRODUCTO") or data.get("Producto") or data.get("Productos") or data.get("productos") or []
+
+    if isinstance(productos_data, dict):
+        productos_data = [productos_data]
+
+    for prod in productos_data:
+        cp = str(prod.get("ClaveProducto", ""))
+        sp = str(prod.get("ClaveSubProducto", ""))
+
+        reporte = prod.get("REPORTEDEVOLUMENMENSUAL") or prod.get("ReporteDeVolumenMensual") or {}
+        control = reporte.get("CONTROLDEEXISTENCIAS") or reporte.get("ControlDeExistencias") or {}
+
+        volumen = numero(valor_numerico(control.get("VolumenExistenciasMes")))
+        inventarios[f"{cp}|{sp}"] = volumen
+
+    return inventarios
 
 
 # ==========================================================
